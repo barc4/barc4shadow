@@ -308,26 +308,6 @@ def plot_beamline(
 
         return xlim, ylim, fig_height
 
-    # def plot_scaled_view(
-    #     which: str,
-    #     title: str,
-    #     ylabel: str,
-    #     add_legend: bool,
-    #     xlim: tuple[float, float],
-    #     ylim: tuple[float, float],
-    #     fig_height: float,
-    # ) -> None:
-    #     fig, ax = plt.subplots(figsize=(scale_fig_width, fig_height))
-    #     fig.suptitle(title, fontsize=16 * k)
-
-    #     style(ax, ylabel)
-    #     plot_points(ax, which=which, add_legend=add_legend)
-
-    #     ax.set_xlabel("[m]")
-    #     ax.set_xlim(*xlim)
-    #     ax.set_ylim(*ylim)
-    #     ax.set_aspect("equal", adjustable="box")
-
     if draw_to_scale:
         xlim, ylim, fig_height = common_scaled_limits()
 
@@ -403,6 +383,8 @@ def plot_beamline_configs(
     k: float = 1.0,
     min_transverse_half_range: float | None = 1e-6,
     scale_transverse_fraction: float = 0.20,
+    horizontal_offset: float = 0.0,
+    vertical_offset: float = 0.0,
     plot: bool = True,
 ):
     """
@@ -432,6 +414,12 @@ def plot_beamline_configs(
     scale_transverse_fraction : float, optional
         Minimum full transverse span as a fraction of the optical-axis span
         when ``draw_to_scale=True``.
+    horizontal_offset : float, optional
+        Per-configuration offset applied to the top-view transverse axis, in
+        metres. Configuration ``i`` is shifted by ``i * horizontal_offset``.
+    vertical_offset : float, optional
+        Per-configuration offset applied to the side-view transverse axis, in
+        metres. Configuration ``i`` is shifted by ``i * vertical_offset``.
     plot : bool, optional
         If True, call ``plt.show()`` before returning.
 
@@ -464,7 +452,7 @@ def plot_beamline_configs(
 
     prepared = []
 
-    for layout, cfg_label in zip(configs, config_labels):
+    for i_cfg, (layout, cfg_label) in enumerate(zip(configs, config_labels)):
         x = np.asarray(layout["x"], dtype=float)
         y = np.asarray(layout["y"], dtype=float)
         z = np.asarray(layout["z"], dtype=float)
@@ -480,6 +468,9 @@ def plot_beamline_configs(
 
         if len(kinds) != len(x):
             raise ValueError("`elements['kinds']` must match coordinate length.")
+
+        x = x + i_cfg * horizontal_offset
+        z = z + i_cfg * vertical_offset
 
         idxs = []
 

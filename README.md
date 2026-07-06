@@ -20,9 +20,10 @@ pip install -e .
 ## Usage
 
 ```python
-from barc4shadow import s4_beamline_to_layout, plot_beamline
+from barc4shadow import s4_beamline_to_layout, throw, plot_beamline
 
 layout = s4_beamline_to_layout(beamline)
+optical_path = throw(layout)
 plot_beamline(layout)
 ```
 
