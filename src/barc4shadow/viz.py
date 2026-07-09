@@ -103,7 +103,7 @@ def plot_beamline(
     fig, (ax_top, ax_side)
         The Matplotlib figure and top/side axes.
     """
-    scale_fig_width = 12.0
+    scale_fig_width = 10.0
     scale_min_fig_height = 2.5
     scale_max_fig_height = 8.0
     scale_padding_fraction = 0.03

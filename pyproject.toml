@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "barc4shadow"
-version = "2026.06.24"
+version = "2026.07.09"
 description = "Auxiliary functions for SHADOW4 beamlines"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -20,7 +20,7 @@ requires-python = ">=3.10"
 dependencies = [
     "matplotlib",
     "numpy",
-    "shadow4",
+    "shadow4>=0.1.87",
 ]
 [project.urls]
 Homepage = "https://github.com/barc4/barc4shadow"

@@ -19,39 +19,6 @@ def _get_layout_beamline(beamline):
     return beamline
 
 
-def throw(layout: dict) -> float:
-    """
-    Return the optical path length of the axial ray represented by a layout.
-
-    Parameters
-    ----------
-    layout : dict
-        Layout dictionary returned by s4_beamline_to_layout.
-    """
-    x = np.asarray(layout["x"], dtype=float)
-    y = np.asarray(layout["y"], dtype=float)
-    z = np.asarray(layout["z"], dtype=float)
-
-    if x.shape != y.shape or x.shape != z.shape:
-        raise ValueError("layout x, y, and z arrays must have the same shape.")
-
-    if x.size <= 1:
-        return 0.0
-
-    has_final_image = bool(layout.get("meta", {}).get("has_final_image", False))
-    axis = np.column_stack((x, y, z))
-
-    if has_final_image:
-        axis = axis[:-1]
-
-    if axis.shape[0] <= 1:
-        return 0.0
-
-    segments = np.diff(axis, axis=0)
-
-    return float(np.sum(np.linalg.norm(segments, axis=1)))
-
-
 def s4_beamline_to_layout(beamline) -> dict:
     """
     Convert a SHADOW4 S4Beamline into a normalized beamline layout dictionary.
@@ -168,3 +135,36 @@ def s4_beamline_to_layout(beamline) -> dict:
             "has_final_image": append_final_image,
         },
     }
+
+
+def throw(layout: dict) -> float:
+    """
+    Return the optical path length of the axial ray represented by a layout.
+
+    Parameters
+    ----------
+    layout : dict
+        Layout dictionary returned by s4_beamline_to_layout.
+    """
+    x = np.asarray(layout["x"], dtype=float)
+    y = np.asarray(layout["y"], dtype=float)
+    z = np.asarray(layout["z"], dtype=float)
+
+    if x.shape != y.shape or x.shape != z.shape:
+        raise ValueError("layout x, y, and z arrays must have the same shape.")
+
+    if x.size <= 1:
+        return 0.0
+
+    has_final_image = bool(layout.get("meta", {}).get("has_final_image", False))
+    axis = np.column_stack((x, y, z))
+
+    if has_final_image:
+        axis = axis[:-1]
+
+    if axis.shape[0] <= 1:
+        return 0.0
+
+    segments = np.diff(axis, axis=0)
+
+    return float(np.sum(np.linalg.norm(segments, axis=1)))
