@@ -1,10 +1,23 @@
+# SPDX-License-Identifier: CECILL-2.1
+# Copyright (c) 2026 ESRF - the European Synchrotron
+
+"""
+beamline.py - SHADOW4 beamline layout extraction helpers.
+"""
+
 from __future__ import annotations
 
 import numpy as np
+from shadow4.beamline.s4_beamline import S4Beamline
 
 
 def _get_layout_beamline(beamline):
-    from shadow4.sources.s4_light_source_from_beamlines import S4LightSourceFromBeamlines
+    """
+    Return the beamline object that should be used for layout extraction.
+    """
+    from shadow4.sources.s4_light_source_from_beamlines import (
+        S4LightSourceFromBeamlines,
+    )
 
     light_source = beamline.get_light_source()
 
@@ -19,25 +32,58 @@ def _get_layout_beamline(beamline):
     return beamline
 
 
-def s4_beamline_to_layout(beamline) -> dict:
+def s4_beamline_to_layout(beamline: S4Beamline) -> dict:
     """
     Convert a SHADOW4 S4Beamline into a normalized beamline layout dictionary.
+
+    Parameters
+    ----------
+    beamline : shadow4.beamline.s4_beamline.S4Beamline
+        SHADOW4 beamline to inspect. Accumulated beamlines generated from
+        ``S4LightSourceFromBeamlines`` are resolved to their first child
+        beamline before extracting the layout.
+
+    Returns
+    -------
+    dict
+        Layout dictionary with keys ``"x"``, ``"y"``, ``"z"``, ``"elements"``
+        and ``"meta"``. Coordinates are NumPy arrays in metres along the
+        optical axis. ``elements`` contains matching ``"labels"`` and
+        ``"kinds"`` lists.
+
+    Raises
+    ------
+    ValueError
+        If an accumulated beamline contains no child beamlines.
+
+    Notes
+    -----
+    Element kinds use compact plotting labels such as ``"SRC"``, ``"M"``,
+    ``"ML"``, ``"C"``, ``"G"``, ``"SL"``, ``"BS"``, ``"F"``, ``"L"``,
+    ``"CRL"``, ``"CMP"``, ``"E"`` and ``"O"``.
     """
     from shadow4.beamline.optical_elements.absorbers.s4_screen import S4Screen
     from shadow4.beamline.optical_elements.compound.s4_compound import S4Compound
     from shadow4.beamline.optical_elements.crystals.s4_crystal import S4Crystal
     from shadow4.beamline.optical_elements.gratings.s4_grating import S4Grating
     from shadow4.beamline.optical_elements.ideal_elements.s4_empty import S4Empty
-    from shadow4.beamline.optical_elements.ideal_elements.s4_ideal_lens import S4IdealLens
+    from shadow4.beamline.optical_elements.ideal_elements.s4_ideal_lens import (
+        S4IdealLens,
+    )
     from shadow4.beamline.optical_elements.mirrors.s4_mirror import S4Mirror
     from shadow4.beamline.optical_elements.multilayers.s4_multilayer import S4Multilayer
     from shadow4.beamline.optical_elements.refractors.s4_crl import S4CRL
     from shadow4.beamline.optical_elements.refractors.s4_lens import S4Lens
-    from shadow4.beamline.optical_elements.refractors.s4_transfocator import S4Transfocator
+    from shadow4.beamline.optical_elements.refractors.s4_transfocator import (
+        S4Transfocator,
+    )
 
     beamline = _get_layout_beamline(beamline)
 
     def _kind_from_oe(oe) -> str:
+        """
+        Map a SHADOW4 optical element instance to a compact layout kind.
+        """
         if isinstance(oe, S4Empty):
             return "E"
         if isinstance(oe, S4Multilayer):
@@ -91,7 +137,6 @@ def s4_beamline_to_layout(beamline) -> dict:
 
     for i, element in enumerate(beamline.get_beamline_elements()):
         oe = element.get_optical_element()
-        # print(f"OE {i + 1}: {oe.get_name()} ({_kind_from_oe(oe)})")
 
         try:
             label = str(oe.get_name()).strip()
@@ -144,7 +189,19 @@ def throw(layout: dict) -> float:
     Parameters
     ----------
     layout : dict
-        Layout dictionary returned by s4_beamline_to_layout.
+        Layout dictionary returned by ``s4_beamline_to_layout``.
+
+    Returns
+    -------
+    float
+        Optical path length in metres, excluding the optional final image
+        point.
+
+    Raises
+    ------
+    ValueError
+        If ``layout["x"]``, ``layout["y"]`` and ``layout["z"]`` do not have
+        the same shape.
     """
     x = np.asarray(layout["x"], dtype=float)
     y = np.asarray(layout["y"], dtype=float)

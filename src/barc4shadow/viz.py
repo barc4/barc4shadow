@@ -1,3 +1,10 @@
+# SPDX-License-Identifier: CECILL-2.1
+# Copyright (c) 2026 ESRF - the European Synchrotron
+
+"""
+viz.py - plotting routines for SHADOW4 beamline layouts.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -102,6 +109,13 @@ def plot_beamline(
     -------
     fig, (ax_top, ax_side)
         The Matplotlib figure and top/side axes.
+
+    Raises
+    ------
+    ValueError
+        If layout coordinate arrays or element metadata have inconsistent
+        lengths, contain no finite coordinates for plotting limits, or all
+        elements are filtered out.
     """
     scale_fig_width = 10.0
     scale_min_fig_height = 2.5
@@ -427,6 +441,13 @@ def plot_beamline_configs(
     -------
     fig, (ax_top, ax_side)
         The Matplotlib figure and top/side axes.
+
+    Raises
+    ------
+    ValueError
+        If ``configs`` is empty, ``config_labels`` has the wrong length,
+        coordinate arrays or element metadata have inconsistent lengths, or all
+        elements are filtered out.
     """
     scale_fig_width = 12.0
     scale_min_fig_height = 2.5
