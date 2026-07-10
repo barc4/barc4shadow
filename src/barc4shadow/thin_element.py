@@ -12,7 +12,7 @@ from shadow4.beam.s4_beam import S4Beam
 import numpy
 
 
-def apply_thin_phase_element(
+def apply_thin_transmission_element(
     beam: S4Beam,
     thickness: dict,
     k: ArrayLike,
@@ -20,6 +20,7 @@ def apply_thin_phase_element(
     beta: ArrayLike,
     *,
     flag_lost_value: float = -1.0,
+    apply_to_lost: bool = True,
     duplicate: bool = True,
 ) -> S4Beam:
     """
@@ -44,6 +45,11 @@ def apply_thin_phase_element(
         per ray.
     flag_lost_value : float, optional
         Negative Shadow4 flag assigned to rays newly lost by this element.
+    apply_to_lost : bool, optional
+        If True, apply kicks, OPD, phase and attenuation to all stored rays
+        with valid thickness support, including rays already marked lost
+        with a negative Shadow4 flag. Their existing negative flags are
+        preserved. If False, already-lost rays are left unchanged.
     duplicate : bool, optional
         If True, operate on a duplicate of ``beam``. If False, modify ``beam``
         in place.
@@ -69,7 +75,10 @@ def apply_thin_phase_element(
 
     Shadow4 lost-ray flags are used throughout: column 10 > 0 means alive,
     column 10 < 0 means lost. This function does not use the barc4beams
-    ``0 = alive, 1 = lost`` convention.
+    ``0 = alive, 1 = lost`` convention. Rays that are already lost are still
+    propagated through the thin-element calculation when they land on valid
+    thickness support if ``apply_to_lost`` is True; their negative flag is
+    preserved.
     """
     if flag_lost_value >= 0.0:
         raise ValueError("flag_lost_value must be negative for Shadow4 beams.")
@@ -120,7 +129,6 @@ def apply_thin_phase_element(
     vz_new = vz + kick_z
     vy2_new = 1.0 - vx_new * vx_new - vz_new * vz_new
 
-    alive_in = rays[:, 9] > 0.0
     valid_through_element = (
         inside
         & numpy.isfinite(thickness_ray)
@@ -140,8 +148,11 @@ def apply_thin_phase_element(
         & (vy2_new >= 0.0)
     )
 
-    valid = alive_in & valid_through_element
+    alive_in = rays[:, 9] > 0.0
+    rays_to_apply = numpy.ones(n_rays, dtype=bool) if apply_to_lost else alive_in
+    valid = rays_to_apply & valid_through_element
     newly_lost = alive_in & ~valid_through_element
+    invalid = rays_to_apply & ~valid_through_element
 
     sign_vy = numpy.where(vy >= 0.0, 1.0, -1.0)
     vy_new = sign_vy * numpy.sqrt(numpy.maximum(vy2_new, 0.0))
@@ -156,7 +167,7 @@ def apply_thin_phase_element(
 
     for column_index in (6, 7, 8, 15, 16, 17):
         rays[valid, column_index] *= amplitude[valid]
-        rays[newly_lost, column_index] = 0.0
+        rays[invalid, column_index] = 0.0
 
     rays[newly_lost, 9] = flag_lost_value
 

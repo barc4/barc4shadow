@@ -11,6 +11,80 @@ import numpy as np
 from shadow4.beamline.s4_beamline import S4Beamline
 
 
+def _s4_element_kind(oe, *, verbose: bool = False) -> str:
+    """
+    Return a compact or verbose SHADOW4 optical element kind.
+    """
+    from shadow4.beamline.optical_elements.absorbers.s4_screen import S4Screen
+    from shadow4.beamline.optical_elements.compound.s4_compound import S4Compound
+    from shadow4.beamline.optical_elements.crystals.s4_crystal import S4Crystal
+    from shadow4.beamline.optical_elements.gratings.s4_grating import S4Grating
+    from shadow4.beamline.optical_elements.ideal_elements.s4_empty import S4Empty
+    from shadow4.beamline.optical_elements.ideal_elements.s4_ideal_lens import (
+        S4IdealLens,
+    )
+    from shadow4.beamline.optical_elements.mirrors.s4_mirror import S4Mirror
+    from shadow4.beamline.optical_elements.multilayers.s4_multilayer import S4Multilayer
+    from shadow4.beamline.optical_elements.refractors.s4_crl import S4CRL
+    from shadow4.beamline.optical_elements.refractors.s4_lens import S4Lens
+    from shadow4.beamline.optical_elements.refractors.s4_transfocator import (
+        S4Transfocator,
+    )
+
+    if isinstance(oe, S4Empty):
+        return "Empty" if verbose else "E"
+    if isinstance(oe, S4Multilayer):
+        return _s4_class_name(oe) if verbose else "ML"
+    if isinstance(oe, S4Mirror):
+        return _s4_class_name(oe) if verbose else "M"
+    if isinstance(oe, S4Crystal):
+        return _s4_class_name(oe) if verbose else "C"
+    if isinstance(oe, S4Grating):
+        return _s4_class_name(oe) if verbose else "G"
+    if isinstance(oe, S4Screen):
+        boundary_shape = oe.get_boundary_shape()
+        if oe._i_abs > 0:
+            return "Filter" if verbose else "F"
+        if boundary_shape is None:
+            return "Screen" if verbose else "O"
+        if oe._i_stop == 0:
+            return "Slit/Aperture" if verbose else "SL"
+        if oe._i_stop == 1:
+            return "Beam stopper" if verbose else "BS"
+        return "Screen" if verbose else "O"
+    if isinstance(oe, S4CRL):
+        return "CRL" if verbose else "CRL"
+    if isinstance(oe, S4Transfocator):
+        return "Transfocator" if verbose else "CRL"
+    if isinstance(oe, (S4Lens, S4IdealLens)):
+        return _s4_class_name(oe) if verbose else "L"
+    if isinstance(oe, S4Compound):
+        return _s4_class_name(oe) if verbose else "CMP"
+    return _s4_class_name(oe) if verbose else "O"
+
+
+def _s4_class_name(oe) -> str:
+    """
+    Return a readable class name without the SHADOW4 ``S4`` prefix.
+    """
+    name = oe.__class__.__name__
+    if name.startswith("S4"):
+        name = name[2:]
+
+    words = []
+    current = ""
+    for char in name:
+        if current and char.isupper() and not current[-1].isupper():
+            words.append(current)
+            current = char
+        else:
+            current += char
+    if current:
+        words.append(current)
+
+    return " ".join(words)
+
+
 def _get_layout_beamline(beamline):
     """
     Return the beamline object that should be used for layout extraction.
@@ -62,56 +136,7 @@ def s4_beamline_to_layout(beamline: S4Beamline) -> dict:
     ``"ML"``, ``"C"``, ``"G"``, ``"SL"``, ``"BS"``, ``"F"``, ``"L"``,
     ``"CRL"``, ``"CMP"``, ``"E"`` and ``"O"``.
     """
-    from shadow4.beamline.optical_elements.absorbers.s4_screen import S4Screen
-    from shadow4.beamline.optical_elements.compound.s4_compound import S4Compound
-    from shadow4.beamline.optical_elements.crystals.s4_crystal import S4Crystal
-    from shadow4.beamline.optical_elements.gratings.s4_grating import S4Grating
-    from shadow4.beamline.optical_elements.ideal_elements.s4_empty import S4Empty
-    from shadow4.beamline.optical_elements.ideal_elements.s4_ideal_lens import (
-        S4IdealLens,
-    )
-    from shadow4.beamline.optical_elements.mirrors.s4_mirror import S4Mirror
-    from shadow4.beamline.optical_elements.multilayers.s4_multilayer import S4Multilayer
-    from shadow4.beamline.optical_elements.refractors.s4_crl import S4CRL
-    from shadow4.beamline.optical_elements.refractors.s4_lens import S4Lens
-    from shadow4.beamline.optical_elements.refractors.s4_transfocator import (
-        S4Transfocator,
-    )
-
     beamline = _get_layout_beamline(beamline)
-
-    def _kind_from_oe(oe) -> str:
-        """
-        Map a SHADOW4 optical element instance to a compact layout kind.
-        """
-        if isinstance(oe, S4Empty):
-            return "E"
-        if isinstance(oe, S4Multilayer):
-            return "ML"
-        if isinstance(oe, S4Mirror):
-            return "M"
-        if isinstance(oe, S4Crystal):
-            return "C"
-        if isinstance(oe, S4Grating):
-            return "G"
-        if isinstance(oe, S4Screen):
-            boundary_shape = oe.get_boundary_shape()
-            if oe._i_abs > 0:
-                return "F"      # filter
-            if boundary_shape is None:
-                return "O"      # screen
-            if oe._i_stop == 0:
-                return "SL"     # slit/aperture
-            if oe._i_stop == 1:
-                return "BS"     # obstruction
-            return "O"
-        if isinstance(oe, (S4CRL, S4Transfocator)):
-            return "CRL"
-        if isinstance(oe, (S4Lens,S4IdealLens)):
-            return "L"
-        if isinstance(oe, S4Compound):
-            return "CMP"
-        return "O"
 
     positions = beamline.syspositions()
     n_oe = beamline.get_beamline_elements_number()
@@ -144,7 +169,7 @@ def s4_beamline_to_layout(beamline: S4Beamline) -> dict:
             label = f"OE {i + 1}"
 
         labels.append(label if label else f"OE {i + 1}")
-        kinds.append(_kind_from_oe(oe))
+        kinds.append(_s4_element_kind(oe))
 
     x = np.asarray(positions["optical_axis_x"], dtype=float)
     y = np.asarray(positions["optical_axis_y"], dtype=float)
@@ -180,6 +205,153 @@ def s4_beamline_to_layout(beamline: S4Beamline) -> dict:
             "has_final_image": append_final_image,
         },
     }
+
+
+def layout_information(beamline: S4Beamline, *, verbose: bool = True) -> str:
+    """
+    Print SHADOW4 beamline distances, orientation angles, and deflection sums.
+
+    Distances are measured along the optical axis from the source to each
+    optical element position. SHADOW4 ``angle_azimuthal`` is reported as
+    ``alpha`` and accumulated as ``sum alpha`` to track the current local
+    vertical orientation. The incident grazing angle is computed as
+    ``pi / 2 - angle_radial``.
+
+    Parameters
+    ----------
+    beamline : shadow4.beamline.s4_beamline.S4Beamline
+        SHADOW4 beamline to inspect. Accumulated beamlines generated from
+        ``S4LightSourceFromBeamlines`` are resolved to their first child
+        beamline before extracting layout information.
+    verbose : bool, default True
+        If True, print the formatted information table.
+
+    Returns
+    -------
+    str
+        Formatted information table.
+
+    Raises
+    ------
+    ValueError
+        If an accumulated beamline contains no child beamlines.
+
+    Notes
+    -----
+    The signed deflection sums use ``pi - angle_radial - angle_radial_out``.
+    This is zero for straight-through elements using the common SHADOW4
+    coordinates ``angle_radial=0`` and ``angle_radial_out=pi``.
+    """
+    beamline = _get_layout_beamline(beamline)
+    n_oe = beamline.get_beamline_elements_number()
+
+    lines = [">>>>> Beamline layout information:"]
+
+    KIND_W = 24
+    ORIENT_W = 3
+    DIST_W = 17
+    CUM_W = 17
+    THETA_W = 12
+    ALPHA_W = 12
+    SUM_ALPHA_W = 15
+    H_W = 16
+    V_W = 16
+
+    lines.append(
+        f"{'kind':>{KIND_W}} "
+        f"{'':^{ORIENT_W}} "
+        f"{'dist f/ prv [m]':>{DIST_W}} "
+        f"{'dist f/ src [m]':>{CUM_W}} "
+        f"{'theta [deg]':>{THETA_W}} "
+        f"{'alpha [deg]':>{ALPHA_W}} "
+        f"{'sum alpha [deg]':>{SUM_ALPHA_W}} "
+        f"{'sum defl H [deg]':>{H_W}} "
+        f"{'sum defl V [deg]':>{V_W}}"
+    )
+
+    if n_oe == 0:
+        text = "\n".join(lines)
+        if verbose:
+            print(text)
+        return text
+
+    positions = beamline.syspositions()
+    axis = np.column_stack(
+        (
+            np.asarray(positions["optical_axis_x"], dtype=float),
+            np.asarray(positions["optical_axis_y"], dtype=float),
+            np.asarray(positions["optical_axis_z"], dtype=float),
+        )
+    )
+
+    oe_axis = axis[: n_oe + 1]
+    segment_lengths = np.linalg.norm(np.diff(oe_axis, axis=0), axis=1)
+    source_distances = np.cumsum(segment_lengths)
+
+    sum_defl_h = 0.0
+    sum_defl_v = 0.0
+    sum_alpha_rad = 0.0
+    arrows = {"up": "↑", "left": "←", "right": "→", "down": "↓"}
+
+    for i, element in enumerate(beamline.get_beamline_elements()):
+        oe = element.get_optical_element()
+        coordinates = element.get_coordinates()
+
+        alpha_rad = float(coordinates.angle_azimuthal())
+        alpha_deg = np.degrees(alpha_rad)
+        sum_alpha_rad += alpha_rad
+        sum_alpha_deg = np.degrees(sum_alpha_rad)
+        local_alpha = sum_alpha_rad % (2 * np.pi)
+
+        if local_alpha < np.pi / 4 or local_alpha >= 7 * np.pi / 4:
+            arrow = arrows["up"]
+            axis_name = "V"
+            sign = +1
+        elif local_alpha < 3 * np.pi / 4:
+            arrow = arrows["left"]
+            axis_name = "H"
+            sign = -1
+        elif local_alpha < 5 * np.pi / 4:
+            arrow = arrows["down"]
+            axis_name = "V"
+            sign = -1
+        else:
+            arrow = arrows["right"]
+            axis_name = "H"
+            sign = +1
+
+        theta_grazing_deg = np.degrees(np.pi / 2 - float(coordinates.angle_radial()))
+        deflection_deg = np.degrees(
+            np.pi
+            - float(coordinates.angle_radial())
+            - float(coordinates.angle_radial_out())
+        )
+
+        if axis_name == "V":
+            sum_defl_v += sign * deflection_deg
+        else:
+            sum_defl_h += sign * deflection_deg
+
+        kind = _s4_element_kind(oe, verbose=True)
+        d_prev = segment_lengths[i]
+        d_cum = source_distances[i]
+
+        lines.append(
+            f"{kind:>{KIND_W}}:"
+            f"{arrow:^{ORIENT_W}} "
+            f"{round(float(d_prev), 6):>{DIST_W}} "
+            f"{round(float(d_cum), 6):>{CUM_W}} "
+            f"{round(float(theta_grazing_deg), 6):>{THETA_W}} "
+            f"{round(float(alpha_deg), 6):>{ALPHA_W}} "
+            f"{round(float(sum_alpha_deg), 6):>{SUM_ALPHA_W}} "
+            f"{round(float(sum_defl_h), 6):>{H_W}} "
+            f"{round(float(sum_defl_v), 6):>{V_W}}"
+        )
+
+    text = "\n".join(lines)
+    if verbose:
+        print(text)
+    return text
 
 
 def throw(layout: dict) -> float:
