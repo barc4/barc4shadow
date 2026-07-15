@@ -48,7 +48,7 @@ def _s4_element_kind(oe, *, verbose: bool = False) -> str:
         if boundary_shape is None:
             return "Screen" if verbose else "O"
         if oe._i_stop == 0:
-            return "Slit/Aperture" if verbose else "SL"
+            return "Slit" if verbose else "SL"
         if oe._i_stop == 1:
             return "Beam stopper" if verbose else "BS"
         return "Screen" if verbose else "O"
@@ -244,10 +244,15 @@ def layout_information(beamline: S4Beamline, *, verbose: bool = True) -> str:
     """
     beamline = _get_layout_beamline(beamline)
     n_oe = beamline.get_beamline_elements_number()
+    elements = beamline.get_beamline_elements()
+    kinds = [
+        _s4_element_kind(element.get_optical_element(), verbose=True)
+        for element in elements
+    ]
 
     lines = [">>>>> Beamline layout information:"]
 
-    KIND_W = 24
+    KIND_W = max([len("kind"), 24] + [len(kind) for kind in kinds])
     ORIENT_W = 3
     DIST_W = 17
     CUM_W = 17
@@ -258,15 +263,15 @@ def layout_information(beamline: S4Beamline, *, verbose: bool = True) -> str:
     V_W = 16
 
     lines.append(
-        f"{'kind':>{KIND_W}} "
+        f"{'OE':>{KIND_W}} "
         f"{'':^{ORIENT_W}} "
-        f"{'dist f/ prv [m]':>{DIST_W}} "
+        f"{'dist f/ oe [m]':>{DIST_W}} "
         f"{'dist f/ src [m]':>{CUM_W}} "
-        f"{'theta [deg]':>{THETA_W}} "
-        f"{'alpha [deg]':>{ALPHA_W}} "
-        f"{'sum alpha [deg]':>{SUM_ALPHA_W}} "
-        f"{'sum defl H [deg]':>{H_W}} "
-        f"{'sum defl V [deg]':>{V_W}}"
+        f"{'θ [°]':>{THETA_W}} "
+        f"{'α [°]':>{ALPHA_W}} "
+        f"{'Σ α [°]':>{SUM_ALPHA_W}} "
+        f"{'Σ defl H [°]':>{H_W}} "
+        f"{'Σ defl V [°]':>{V_W}}"
     )
 
     if n_oe == 0:
@@ -293,7 +298,7 @@ def layout_information(beamline: S4Beamline, *, verbose: bool = True) -> str:
     sum_alpha_rad = 0.0
     arrows = {"up": "↑", "left": "←", "right": "→", "down": "↓"}
 
-    for i, element in enumerate(beamline.get_beamline_elements()):
+    for i, element in enumerate(elements):
         oe = element.get_optical_element()
         coordinates = element.get_coordinates()
 
@@ -332,7 +337,7 @@ def layout_information(beamline: S4Beamline, *, verbose: bool = True) -> str:
         else:
             sum_defl_h += sign * deflection_deg
 
-        kind = _s4_element_kind(oe, verbose=True)
+        kind = kinds[i]
         d_prev = segment_lengths[i]
         d_cum = source_distances[i]
 
