@@ -7,9 +7,321 @@ Thin phase/transmission helpers for Shadow4 beams.
 
 from __future__ import annotations
 
+import os
+
 from numpy.typing import ArrayLike
+from syned.beamline.element_coordinates import ElementCoordinates
+from syned.beamline.optical_elements.absorbers.absorber import Absorber
+from syned.beamline.shape import Circle, Ellipse, Rectangle
+
+from dabax.dabax_xraylib import DabaxXraylib
+
 from shadow4.beam.s4_beam import S4Beam
+from shadow4.beamline.s4_beamline_element import S4BeamlineElement
+from shadow4.beamline.s4_beamline_element_movements import S4BeamlineElementMovements
+from shadow4.beamline.s4_optical_element_decorators import S4OpticalElementDecorator
+from shadow4.physical_models.prerefl.prerefl import PreRefl
 import numpy
+
+
+class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
+    """
+    Shadow4 thin refractive/transmission element.
+
+    The public mesh API follows the Shadow4 numerical mesh elements:
+    ``xx`` and ``yy`` are the mesh axes and ``zz`` is a 2D projected
+    thickness map in metres. The element is thin and normal-incidence only;
+    it applies attenuation, OPD/phase and phase-gradient angular kicks.
+    """
+
+    def __init__(
+        self,
+        name="Undefined",
+        boundary_shape=None,
+        xx=None,
+        yy=None,
+        zz=None,
+        surface_data_file="",
+        material="",
+        density=1.0,
+        ri_calculation_mode=0,
+        prerefl_file=None,
+        refraction_index=1.0,
+        attenuation_coefficient=0.0,
+        dabax=None,
+        apply_to_lost=True,
+        shift_thickness_to_zero=False,
+    ):
+        Absorber.__init__(self, name=name, boundary_shape=boundary_shape)
+
+        self._xx = xx
+        self._yy = yy
+        self._zz = zz
+        self._surface_data_file = surface_data_file
+        self._material = material
+        self._density = density
+        self._ri_calculation_mode = ri_calculation_mode
+        self._prerefl_file = prerefl_file
+        self._refraction_index = refraction_index
+        self._attenuation_coefficient = attenuation_coefficient
+        self._dabax = dabax
+        self._apply_to_lost = apply_to_lost
+        self._shift_thickness_to_zero = shift_thickness_to_zero
+
+        self.__inputs = {
+            "name": name,
+            "boundary_shape": boundary_shape,
+            "xx": xx,
+            "yy": yy,
+            "zz": zz,
+            "surface_data_file": surface_data_file,
+            "material": material,
+            "density": density,
+            "ri_calculation_mode": ri_calculation_mode,
+            "prerefl_file": prerefl_file,
+            "refraction_index": refraction_index,
+            "attenuation_coefficient": attenuation_coefficient,
+            "dabax": self._get_dabax_txt(),
+            "apply_to_lost": apply_to_lost,
+            "shift_thickness_to_zero": shift_thickness_to_zero,
+        }
+
+    def get_info(self):
+        txt = "\n\n"
+        txt += "THIN TRANSMISSION ELEMENT\n"
+        txt += "  Thin projected-thickness map with refraction and attenuation\n"
+        txt += "  Normal-incidence element: angle_radial=0, angle_radial_out=pi\n"
+        txt += "  Material: %s\n" % self._material
+        txt += "  Density: %g g/cm^3\n" % self._density
+        txt += "  ri_calculation_mode: %d\n" % self._ri_calculation_mode
+        txt += "  apply_to_lost: %s\n" % self._apply_to_lost
+        txt += "  shift_thickness_to_zero: %s\n" % self._shift_thickness_to_zero
+
+        if self._surface_data_file:
+            txt += "  Thickness data file: %s\n" % self._surface_data_file
+        elif self._zz is not None:
+            txt += "  Thickness data: arrays\n"
+        else:
+            txt += "  Thickness data: undefined\n"
+
+        boundary = self.get_boundary_shape()
+        if not isinstance(boundary, (Rectangle, Circle, Ellipse)):
+            txt += "  Boundaries not considered (infinite)\n"
+        else:
+            txt += "  Boundary shape: %s\n" % boundary.__class__.__name__
+            txt += "    Limits: " + repr(boundary.get_boundaries()) + "\n"
+        return txt
+
+    def get_thickness_map(self):
+        """
+        Return the internal thickness dictionary used by the numerical kernel.
+        """
+        if self._zz is not None:
+            x_axis, y_axis, profile = _mesh_arrays_to_thickness(
+                self._xx,
+                self._yy,
+                self._zz,
+            )
+        elif self._surface_data_file:
+            x_axis, y_axis, profile = _read_thickness_mesh_file(self._surface_data_file)
+        else:
+            raise ValueError("No thickness mesh supplied. Use xx/yy/zz or surface_data_file.")
+
+        if self._shift_thickness_to_zero:
+            finite = numpy.isfinite(profile)
+            if numpy.any(finite):
+                profile = profile - numpy.nanmin(profile)
+        elif numpy.any(profile[numpy.isfinite(profile)] < 0.0):
+            raise ValueError(
+                "Thickness profile contains negative values. Use "
+                "shift_thickness_to_zero=True to subtract the finite minimum."
+            )
+
+        return {
+            "profile": profile,
+            "x_axis": x_axis,
+            "y_axis": y_axis,
+        }
+
+    def get_optical_constants(self, photon_energy_eV, k):
+        """
+        Return per-ray ``delta`` and ``beta`` for the material.
+        """
+        if self._ri_calculation_mode == 0:
+            n_real = self._refraction_index
+            mu = self._attenuation_coefficient
+        elif self._ri_calculation_mode == 1:
+            pr = PreRefl()
+            pr.read_preprocessor_file(self._prerefl_file)
+            n_real = pr.get_refraction_index(photon_energy_eV).real
+            mu = pr.get_attenuation_coefficient(photon_energy_eV) * 100.0
+        elif self._ri_calculation_mode == 2:
+            n_real = PreRefl.get_refraction_index_real_external_xraylib(
+                material=self._material,
+                photon_energy_ev=photon_energy_eV,
+                density=self._density,
+            )
+            mu = PreRefl.get_attenuation_coefficient_external_xraylib(
+                photon_energy_ev=photon_energy_eV,
+                material=self._material,
+                density=self._density,
+            ) * 100.0
+        elif self._ri_calculation_mode == 3:
+            n_real = PreRefl.get_refraction_index_real_external_dabax(
+                material=self._material,
+                photon_energy_ev=photon_energy_eV,
+                density=self._density,
+                dabax=self._dabax,
+            )
+            mu = PreRefl.get_attenuation_coefficient_external_dabax(
+                photon_energy_ev=photon_energy_eV,
+                material=self._material,
+                density=self._density,
+                dabax=self._dabax,
+            ) * 100.0
+        else:
+            raise ValueError("ri_calculation_mode must be 0, 1, 2 or 3.")
+
+        n_real = numpy.asarray(n_real, dtype=float)
+        mu = numpy.asarray(mu, dtype=float)
+        delta = 1.0 - n_real
+        beta = mu / (2.0 * numpy.asarray(k, dtype=float))
+        return delta, beta
+
+    def to_python_code_boundary_shape(self):
+        txt = ""
+        bs = self._boundary_shape
+        if bs is None:
+            txt += "\nboundary_shape = None"
+        elif isinstance(bs, Rectangle):
+            txt += "\nfrom syned.beamline.shape import Rectangle"
+            txt += "\nboundary_shape = Rectangle(x_left=%g, x_right=%g, y_bottom=%g, y_top=%g)" % bs.get_boundaries()
+        elif isinstance(bs, Circle):
+            txt += "\nfrom syned.beamline.shape import Circle"
+            txt += "\nboundary_shape = Circle(radius=%g, x_center=%g, y_center=%g)" % bs.get_boundaries()
+        elif isinstance(bs, Ellipse):
+            txt += "\nfrom syned.beamline.shape import Ellipse"
+            txt += "\nboundary_shape = Ellipse(a_axis_min=%g, a_axis_max=%g, b_axis_min=%g, b_axis_max=%g)" % bs.get_boundaries()
+        else:
+            txt += "\nboundary_shape = None"
+        return txt
+
+    def to_python_code(self, **kwargs):
+        txt = self.to_python_code_boundary_shape()
+        txt += "\nfrom barc4shadow.s4_thin_element import S4ThinTransmission"
+        txt += "\noptical_element = S4ThinTransmission(name='%s', boundary_shape=boundary_shape," % self.__inputs["name"]
+        txt += "\n    xx=None, yy=None, zz=None, surface_data_file='%s'," % self.__inputs["surface_data_file"]
+        txt += "\n    material='%s', density=%g," % (self.__inputs["material"], self.__inputs["density"])
+        txt += "\n    ri_calculation_mode=%d, # 0=user, 1=prerefl, 2=xraylib, 3=dabax" % self.__inputs["ri_calculation_mode"]
+        txt += "\n    prerefl_file='%s'," % self.__inputs["prerefl_file"]
+        txt += "\n    refraction_index=%.10g," % self.__inputs["refraction_index"]
+        txt += "\n    attenuation_coefficient=%g," % self.__inputs["attenuation_coefficient"]
+        txt += "\n    dabax=%s," % self.__inputs["dabax"]
+        txt += "\n    apply_to_lost=%s," % repr(self.__inputs["apply_to_lost"])
+        txt += "\n    shift_thickness_to_zero=%s," % repr(self.__inputs["shift_thickness_to_zero"])
+        txt += "\n    )"
+        return txt
+
+    def _get_dabax_txt(self):
+        if self._ri_calculation_mode == 3:
+            if isinstance(self._dabax, DabaxXraylib):
+                return 'DabaxXraylib(file_f1f2="%s", file_CrossSec="%s")' % (
+                    self._dabax.get_file_f1f2(),
+                    self._dabax.get_file_CrossSec(),
+                )
+            return "DabaxXraylib()"
+        return "None"
+
+
+class S4ThinTransmissionElement(S4BeamlineElement):
+    """
+    Shadow4 beamline element wrapper for :class:`S4ThinTransmission`.
+    """
+
+    def __init__(
+        self,
+        optical_element: S4ThinTransmission = None,
+        coordinates: ElementCoordinates = None,
+        movements: S4BeamlineElementMovements = None,
+        input_beam: S4Beam = None,
+    ):
+        super().__init__(
+            optical_element=optical_element if optical_element is not None else S4ThinTransmission(),
+            coordinates=coordinates if coordinates is not None else ElementCoordinates(),
+            movements=movements,
+            input_beam=input_beam,
+        )
+        self.__stored_optical_constants = None
+
+    def get_stored_optical_constants(self):
+        return self.__stored_optical_constants
+
+    def trace_beam(self, **params):
+        flag_lost_value = params.get("flag_lost_value", -1.0)
+        apply_to_lost = params.get("apply_to_lost", None)
+        reused_stored_optical_constants = params.get("reused_stored_optical_constants", None)
+        angle_tolerance = params.get("angle_tolerance", 1e-12)
+
+        p, q, angle_radial, angle_radial_out, angle_azimuthal = self.get_coordinates().get_positions()
+        if abs(angle_radial) > angle_tolerance:
+            raise NotImplementedError("S4ThinTransmission supports only angle_radial=0.")
+        if abs(angle_radial_out - numpy.pi) > angle_tolerance:
+            raise NotImplementedError("S4ThinTransmission supports only angle_radial_out=pi.")
+
+        input_beam = self.get_input_beam().duplicate()
+        optical_element = self.get_optical_element()
+
+        theta_grazing1 = numpy.pi / 2 - angle_radial
+        theta_grazing2 = numpy.pi / 2 - angle_radial_out
+
+        input_beam.rotate(angle_azimuthal, axis=2)
+        input_beam.rotate(theta_grazing1, axis=1)
+        input_beam.translation([0.0, -p * numpy.cos(theta_grazing1), p * numpy.sin(theta_grazing1)])
+
+        movements = self.get_movements()
+        if movements is not None:
+            if movements.f_move:
+                raise NotImplementedError("S4ThinTransmission movements are not implemented yet.")
+
+        footprint = input_beam.duplicate()
+        k = footprint.get_column(11) * 100.0
+        energy = footprint.get_photon_energy_eV()
+
+        if reused_stored_optical_constants is not None:
+            delta, beta = reused_stored_optical_constants
+        else:
+            delta, beta = optical_element.get_optical_constants(energy, k)
+            self.__stored_optical_constants = (delta, beta)
+
+        apply_thin_transmission_element(
+            footprint,
+            optical_element.get_thickness_map(),
+            k,
+            delta,
+            beta,
+            flag_lost_value=flag_lost_value,
+            apply_to_lost=optical_element._apply_to_lost if apply_to_lost is None else apply_to_lost,
+            duplicate=False,
+        )
+
+        boundary_shape = optical_element.get_boundary_shape()
+        if isinstance(boundary_shape, (Rectangle, Circle, Ellipse)):
+            footprint.apply_boundaries_syned(boundary_shape, flag_lost_value=flag_lost_value)
+
+        output_beam = footprint.duplicate()
+        output_beam.change_to_image_reference_system(theta_grazing2, q)
+
+        return output_beam, footprint
+
+    def to_python_code(self, **kwargs):
+        txt = "\n\n# optical element number XX"
+        txt += self.get_optical_element().to_python_code()
+        txt += self.to_python_code_coordinates()
+        txt += self.to_python_code_movements()
+        txt += "\nfrom barc4shadow.s4_thin_element import S4ThinTransmissionElement"
+        txt += "\nbeamline_element = S4ThinTransmissionElement(optical_element=optical_element, coordinates=coordinates, movements=movements, input_beam=beam)"
+        txt += "\n\nbeam, footprint = beamline_element.trace_beam()"
+        return txt
 
 
 def apply_thin_transmission_element(
@@ -172,6 +484,49 @@ def apply_thin_transmission_element(
     rays[newly_lost, 9] = flag_lost_value
 
     return out
+
+
+def _mesh_arrays_to_thickness(xx, yy, zz):
+    """
+    Convert Shadow-style mesh arrays to the internal thickness convention.
+    """
+    if xx is None or yy is None or zz is None:
+        raise ValueError("xx, yy and zz must all be provided for array-based thickness data.")
+
+    x_axis = numpy.asarray(xx, dtype=float)
+    y_axis = numpy.asarray(yy, dtype=float)
+    z_values = numpy.asarray(zz, dtype=float)
+
+    if z_values.shape == (x_axis.size, y_axis.size):
+        profile = z_values.T.copy()
+    elif z_values.shape == (y_axis.size, x_axis.size):
+        profile = z_values.copy()
+    else:
+        raise ValueError(
+            "zz must have shape (len(xx), len(yy)) following Shadow mesh convention "
+            "or (len(yy), len(xx)) following internal profile convention."
+        )
+
+    return x_axis, y_axis, profile
+
+
+def _read_thickness_mesh_file(filename):
+    """
+    Read an OASYS/DABAM-style thickness mesh file.
+    """
+    _, file_extension = os.path.splitext(filename)
+
+    if file_extension.lower() not in [".h5", ".hdf", ".hdf5"]:
+        raise NotImplementedError("Only HDF5 thickness mesh files are supported for now.")
+
+    import h5py
+
+    with h5py.File(filename, "r") as file:
+        x_axis = file["/surface_file/X"][()]
+        y_axis = file["/surface_file/Y"][()]
+        z_values = file["/surface_file/Z"][()]
+
+    return _mesh_arrays_to_thickness(x_axis, y_axis, z_values)
 
 
 def _validate_thickness_map(thickness: dict):
