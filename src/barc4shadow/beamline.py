@@ -15,6 +15,7 @@ def _s4_element_kind(oe, *, verbose: bool = False) -> str:
     """
     Return a compact or verbose SHADOW4 optical element kind.
     """
+    from barc4shadow.s4_thin_element import S4ThinTransmission
     from shadow4.beamline.optical_elements.absorbers.s4_screen import S4Screen
     from shadow4.beamline.optical_elements.compound.s4_compound import S4Compound
     from shadow4.beamline.optical_elements.crystals.s4_crystal import S4Crystal
@@ -41,6 +42,8 @@ def _s4_element_kind(oe, *, verbose: bool = False) -> str:
         return _s4_class_name(oe) if verbose else "C"
     if isinstance(oe, S4Grating):
         return _s4_class_name(oe) if verbose else "G"
+    if isinstance(oe, S4ThinTransmission):
+        return "Thin Transmission" if verbose else "TT"
     if isinstance(oe, S4Screen):
         boundary_shape = oe.get_boundary_shape()
         if oe._i_abs > 0:
@@ -133,8 +136,8 @@ def s4_beamline_to_layout(beamline: S4Beamline) -> dict:
     Notes
     -----
     Element kinds use compact plotting labels such as ``"SRC"``, ``"M"``,
-    ``"ML"``, ``"C"``, ``"G"``, ``"SL"``, ``"BS"``, ``"F"``, ``"L"``,
-    ``"CRL"``, ``"CMP"``, ``"E"`` and ``"O"``.
+    ``"ML"``, ``"C"``, ``"G"``, ``"SL"``, ``"BS"``, ``"F"``, ``"TT"``,
+    ``"L"``, ``"CRL"``, ``"CMP"``, ``"E"`` and ``"O"``.
     """
     beamline = _get_layout_beamline(beamline)
 

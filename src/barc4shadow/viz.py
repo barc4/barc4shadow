@@ -28,6 +28,7 @@ _DEFAULT_COLOR_MAP = {
     "CRL": _PAIRED[7],
     "CMP": _PAIRED[8],
     "O": _PAIRED[9],
+    "TT": _PAIRED[10],
     "E": "black",
 }
 
@@ -44,6 +45,7 @@ _DEFAULT_MARKER_MAP = {
     "SL": "|",
     "BS": "x",
     "F":  "P",
+    "TT": "d",
     "E": "$\u2205$",
 }
 
@@ -60,6 +62,7 @@ _DEFAULT_LEGEND_MAP = {
     "SL": "slit",
     "BS": "obstruction",
     "F":  "filter",
+    "TT": "thin transmission",
     "E": "empty",
 }
 
@@ -221,7 +224,7 @@ def plot_beamline(
                         zorder=3,
                         label=label,
                     )
-            elif kind in {"M", "ML", "G", "C", "L", "CRL", "CMP", "F"}:
+            elif kind in {"M", "ML", "G", "C", "L", "CRL", "CMP", "F", "TT"}:
                 ax.plot(
                     y[i],
                     V[i],
@@ -587,7 +590,7 @@ def plot_beamline_configs(
                         markersize=10,
                         zorder=3,
                     )
-                elif kind in {"M", "ML", "G", "C", "L", "CRL", "CMP", "F"}:
+                elif kind in {"M", "ML", "G", "C", "L", "CRL", "CMP", "F", "TT"}:
                     ax.plot(
                         y[i],
                         V[i],
