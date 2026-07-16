@@ -43,7 +43,7 @@ def _s4_element_kind(oe, *, verbose: bool = False) -> str:
     if isinstance(oe, S4Grating):
         return _s4_class_name(oe) if verbose else "G"
     if isinstance(oe, S4ThinTransmission):
-        return "Thin Transmission" if verbose else "TT"
+        return "Thin element" if verbose else "TT"
     if isinstance(oe, S4Screen):
         boundary_shape = oe.get_boundary_shape()
         if oe._i_abs > 0:
