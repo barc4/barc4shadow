@@ -12,7 +12,7 @@ import os
 from numpy.typing import ArrayLike
 from syned.beamline.element_coordinates import ElementCoordinates
 from syned.beamline.optical_elements.absorbers.absorber import Absorber
-from syned.beamline.shape import Circle, Ellipse, Rectangle
+from syned.beamline.shape import Ellipse, Rectangle
 
 from dabax.dabax_xraylib import DabaxXraylib
 
@@ -105,7 +105,7 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
             txt += "  Thickness data: undefined\n"
 
         boundary = self.get_boundary_shape()
-        if not isinstance(boundary, (Rectangle, Circle, Ellipse)):
+        if not isinstance(boundary, (Rectangle, Ellipse)):
             txt += "  Boundaries not considered (infinite)\n"
         else:
             txt += "  Boundary shape: %s\n" % boundary.__class__.__name__
@@ -196,9 +196,6 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
         elif isinstance(bs, Rectangle):
             txt += "\nfrom syned.beamline.shape import Rectangle"
             txt += "\nboundary_shape = Rectangle(x_left=%g, x_right=%g, y_bottom=%g, y_top=%g)" % bs.get_boundaries()
-        elif isinstance(bs, Circle):
-            txt += "\nfrom syned.beamline.shape import Circle"
-            txt += "\nboundary_shape = Circle(radius=%g, x_center=%g, y_center=%g)" % bs.get_boundaries()
         elif isinstance(bs, Ellipse):
             txt += "\nfrom syned.beamline.shape import Ellipse"
             txt += "\nboundary_shape = Ellipse(a_axis_min=%g, a_axis_max=%g, b_axis_min=%g, b_axis_max=%g)" % bs.get_boundaries()
@@ -260,30 +257,52 @@ class S4ThinTransmissionElement(S4BeamlineElement):
         flag_lost_value = params.get("flag_lost_value", -1.0)
         apply_to_lost = params.get("apply_to_lost", None)
         reused_stored_optical_constants = params.get("reused_stored_optical_constants", None)
-        angle_tolerance = params.get("angle_tolerance", 1e-12)
+        angle_tolerance = params.get("angle_tolerance", 1e-9)
 
         p, q, angle_radial, angle_radial_out, angle_azimuthal = self.get_coordinates().get_positions()
-        if abs(angle_radial) > angle_tolerance:
+        if not numpy.isclose(angle_radial, 0.0, rtol=0.0, atol=angle_tolerance):
             raise NotImplementedError("S4ThinTransmission supports only angle_radial=0.")
-        if abs(angle_radial_out - numpy.pi) > angle_tolerance:
+        if not numpy.isclose(angle_radial_out, numpy.pi, rtol=0.0, atol=angle_tolerance):
             raise NotImplementedError("S4ThinTransmission supports only angle_radial_out=pi.")
 
-        input_beam = self.get_input_beam().duplicate()
+        footprint = self.get_input_beam().duplicate()
         optical_element = self.get_optical_element()
-
-        theta_grazing1 = numpy.pi / 2 - angle_radial
-        theta_grazing2 = numpy.pi / 2 - angle_radial_out
-
-        input_beam.rotate(angle_azimuthal, axis=2)
-        input_beam.rotate(theta_grazing1, axis=1)
-        input_beam.translation([0.0, -p * numpy.cos(theta_grazing1), p * numpy.sin(theta_grazing1)])
 
         movements = self.get_movements()
         if movements is not None:
             if movements.f_move:
                 raise NotImplementedError("S4ThinTransmission movements are not implemented yet.")
 
-        footprint = input_beam.duplicate()
+        if not numpy.isclose(angle_azimuthal, 0.0, rtol=0.0, atol=angle_tolerance):
+            raise NotImplementedError("S4ThinTransmission angle_azimuthal rotations are not implemented yet.")
+
+        if p != 0.0:
+            footprint.retrace(p, resetY=True)
+
+        boundary_shape = optical_element.get_boundary_shape()
+        if isinstance(boundary_shape, Rectangle):
+            x_left, x_right, z_bottom, z_top = boundary_shape.get_boundaries()
+            footprint.crop_rectangle(
+                1,
+                x_left,
+                x_right,
+                3,
+                z_bottom,
+                z_top,
+                flag_lost_value=flag_lost_value,
+            )
+        elif isinstance(boundary_shape, Ellipse):
+            a_axis_min, a_axis_max, b_axis_min, b_axis_max = boundary_shape.get_boundaries()
+            footprint.crop_ellipse(
+                1,
+                a_axis_min,
+                a_axis_max,
+                3,
+                b_axis_min,
+                b_axis_max,
+                flag_lost_value=flag_lost_value,
+            )
+
         k = footprint.get_column(11) * 100.0
         energy = footprint.get_photon_energy_eV()
 
@@ -304,12 +323,9 @@ class S4ThinTransmissionElement(S4BeamlineElement):
             duplicate=False,
         )
 
-        boundary_shape = optical_element.get_boundary_shape()
-        if isinstance(boundary_shape, (Rectangle, Circle, Ellipse)):
-            footprint.apply_boundaries_syned(boundary_shape, flag_lost_value=flag_lost_value)
-
         output_beam = footprint.duplicate()
-        output_beam.change_to_image_reference_system(theta_grazing2, q)
+        if q != 0.0:
+            output_beam.retrace(q, resetY=True)
 
         return output_beam, footprint
 
