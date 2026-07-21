@@ -11,6 +11,17 @@ import numpy as np
 from shadow4.beamline.s4_beamline import S4Beamline
 
 
+_LAYOUT_DISPLAY_EPS = 1e-6
+
+
+def _layout_display_value(value: float) -> float:
+    """Round a layout value while suppressing signed numerical zero."""
+    value = float(value)
+    if abs(value) < _LAYOUT_DISPLAY_EPS:
+        return 0.0
+    return round(value, 6)
+
+
 def _s4_element_kind(oe, *, verbose: bool = False) -> str:
     """
     Return a compact or verbose SHADOW4 optical element kind.
@@ -347,13 +358,13 @@ def layout_information(beamline: S4Beamline, *, verbose: bool = True) -> str:
         lines.append(
             f"{kind:>{KIND_W}}:"
             f"{arrow:^{ORIENT_W}} "
-            f"{round(float(d_prev), 6):>{DIST_W}} "
-            f"{round(float(d_cum), 6):>{CUM_W}} "
-            f"{round(float(theta_grazing_deg), 6):>{THETA_W}} "
-            f"{round(float(alpha_deg), 6):>{ALPHA_W}} "
-            f"{round(float(sum_alpha_deg), 6):>{SUM_ALPHA_W}} "
-            f"{round(float(sum_defl_h), 6):>{H_W}} "
-            f"{round(float(sum_defl_v), 6):>{V_W}}"
+            f"{_layout_display_value(d_prev):>{DIST_W}} "
+            f"{_layout_display_value(d_cum):>{CUM_W}} "
+            f"{_layout_display_value(theta_grazing_deg):>{THETA_W}} "
+            f"{_layout_display_value(alpha_deg):>{ALPHA_W}} "
+            f"{_layout_display_value(sum_alpha_deg):>{SUM_ALPHA_W}} "
+            f"{_layout_display_value(sum_defl_h):>{H_W}} "
+            f"{_layout_display_value(sum_defl_v):>{V_W}}"
         )
 
     text = "\n".join(lines)
