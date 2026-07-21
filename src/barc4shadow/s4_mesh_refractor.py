@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: CECILL-2.1
 # Copyright (c) 2026 ESRF - the European Synchrotron
 
-"""Shadow4 refractor composed of a plane and a numerical mesh interface."""
+"""Shadow4 refractor composed of two numerical-mesh interfaces."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import numpy
 
 from syned.beamline.element_coordinates import ElementCoordinates
 from syned.beamline.optical_elements.absorbers.absorber import Absorber
+from syned.beamline.shape import BoundaryShape, NumericalMesh, Rectangle
 
 from dabax.dabax_xraylib import DabaxXraylib
 
@@ -21,24 +22,21 @@ from shadow4.beamline.optical_elements.refractors.s4_numerical_mesh_interface im
     S4NumericalMeshInterfaceElement,
 )
 
-from barc4shadow.thin_element import (
+from barc4shadow.s4_thin_element import (
+    _interp2d_regular,
     _mesh_arrays_to_thickness,
     _read_thickness_mesh_file,
-    _validate_thickness_map,
 )
 
 
-_SURFACE_ORDERS = ("plane_first", "mesh_first")
-
-
 class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
-    """Refract a beam through plane and numerical-mesh material interfaces.
+    """Refract a beam through independent entrance and exit mesh surfaces.
 
-    The input mesh is a projected physical thickness map in metres, with the
-    same conventions as :class:`barc4shadow.thin_element.S4ThinTransmission`.
-    The two internal interface reference planes are separated by the thickness
-    interpolated at the optical axis, ``t(0, 0)``. The numerical interface
-    stores the remaining surface sag.
+    ``entrance_surface`` and ``exit_surface`` use the native Shadow numerical
+    surface-height convention. Either may be ``None``, which represents a
+    plane. The local material separation is
+
+    ``thickness + entrance_height - exit_height``.
 
     Parameters
     ----------
@@ -46,13 +44,10 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         Name of the optical element.
     boundary_shape : BoundaryShape, optional
         Shared entrance and exit aperture.
-    xx, yy : numpy.ndarray, optional
-        Mesh axes in metres. They correspond to local Shadow4 X and Z.
-    zz : numpy.ndarray, optional
-        Projected thickness in metres, using either Shadow mesh orientation
-        ``(len(xx), len(yy))`` or profile orientation ``(len(yy), len(xx))``.
-    surface_data_file : str, optional
-        OASYS/DABAM HDF5 thickness-map file.
+    entrance_surface, exit_surface : NumericalMesh, optional
+        Entrance and exit surface meshes. ``None`` represents a plane.
+    thickness : float, optional
+        Separation of the two interface reference planes in metres.
     material : str, optional
         Material symbol or formula for xraylib and dabax modes.
     density : float, optional
@@ -67,21 +62,19 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         Material linear attenuation coefficient in m-1 used in mode 0.
     dabax : DabaxXraylib, optional
         DABAX instance used in mode 3.
-    surface_order : {"plane_first", "mesh_first"}, optional
-        Order in which the incident beam encounters the two surfaces.
     shift_thickness_to_zero : bool, optional
-        If True, subtract the finite profile minimum before constructing the
-        surfaces. Otherwise negative finite thickness is rejected.
+        If True, adjust the reference-plane separation so that the minimum
+        local material thickness over the common mesh support is zero.
+        Otherwise crossing surfaces are rejected.
     """
 
     def __init__(
         self,
         name="Undefined",
         boundary_shape=None,
-        xx=None,
-        yy=None,
-        zz=None,
-        surface_data_file="",
+        entrance_surface=None,
+        exit_surface=None,
+        thickness=0.0,
         material="",
         density=1.0,
         ri_calculation_mode=0,
@@ -89,22 +82,24 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         refraction_index=1.0,
         attenuation_coefficient=0.0,
         dabax=None,
-        surface_order="plane_first",
         shift_thickness_to_zero=False,
     ):
         Absorber.__init__(self, name=name, boundary_shape=boundary_shape)
 
-        if surface_order not in _SURFACE_ORDERS:
-            raise ValueError(
-                "surface_order must be 'plane_first' or 'mesh_first'."
-            )
+        for label, surface in (
+            ("entrance_surface", entrance_surface),
+            ("exit_surface", exit_surface),
+        ):
+            if surface is not None and not isinstance(surface, NumericalMesh):
+                raise TypeError(f"{label} must be a syned NumericalMesh or None.")
+        if thickness < 0.0:
+            raise ValueError("thickness must be non-negative.")
         if ri_calculation_mode not in (0, 1, 2, 3):
             raise ValueError("ri_calculation_mode must be 0, 1, 2 or 3.")
 
-        self._xx = xx
-        self._yy = yy
-        self._zz = zz
-        self._surface_data_file = surface_data_file
+        self._entrance_surface = entrance_surface
+        self._exit_surface = exit_surface
+        self._thickness = float(thickness)
         self._material = material
         self._density = density
         self._ri_calculation_mode = ri_calculation_mode
@@ -112,14 +107,15 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         self._refraction_index = refraction_index
         self._attenuation_coefficient = attenuation_coefficient
         self._dabax = dabax
-        self._surface_order = surface_order
         self._shift_thickness_to_zero = shift_thickness_to_zero
 
-        self.__thickness_map = None
-        self.__on_axis_thickness = None
+        self.__surface_data = None
+        self.__effective_thickness = None
         self.__inputs = {
             "name": name,
-            "surface_data_file": surface_data_file,
+            "entrance_surface": entrance_surface,
+            "exit_surface": exit_surface,
+            "thickness": thickness,
             "material": material,
             "density": density,
             "ri_calculation_mode": ri_calculation_mode,
@@ -127,138 +123,75 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
             "refraction_index": refraction_index,
             "attenuation_coefficient": attenuation_coefficient,
             "dabax": self._get_dabax_txt(),
-            "surface_order": surface_order,
             "shift_thickness_to_zero": shift_thickness_to_zero,
         }
 
-    def get_thickness_map(self):
-        """Return the validated projected-thickness map."""
-        if self.__thickness_map is None:
-            if self._zz is not None:
-                x_axis, y_axis, profile = _mesh_arrays_to_thickness(
-                    self._xx, self._yy, self._zz
-                )
-            elif self._surface_data_file:
-                x_axis, y_axis, profile = _read_thickness_mesh_file(
-                    self._surface_data_file
-                )
-            else:
-                raise ValueError(
-                    "No thickness mesh supplied. Use xx/yy/zz or "
-                    "surface_data_file."
-                )
+    def get_entrance_surface(self):
+        """Return the entrance ``NumericalMesh`` or ``None`` for a plane."""
+        return self._entrance_surface
 
-            profile = numpy.asarray(profile, dtype=float).copy()
-            finite = numpy.isfinite(profile)
-            if not numpy.any(finite):
-                raise ValueError("Thickness profile contains no finite values.")
-            if self._shift_thickness_to_zero:
-                profile[finite] -= numpy.min(profile[finite])
-
-            profile, x_axis, y_axis = _validate_thickness_map(
-                {"profile": profile, "x_axis": x_axis, "y_axis": y_axis}
-            )
-            if not (
-                min(x_axis[0], x_axis[-1]) <= 0.0 <= max(x_axis[0], x_axis[-1])
-                and min(y_axis[0], y_axis[-1])
-                <= 0.0
-                <= max(y_axis[0], y_axis[-1])
-            ):
-                raise ValueError(
-                    "The thickness mesh must contain the optical axis (0, 0)."
-                )
-
-            on_axis = _interpolate_on_axis(x_axis, y_axis, profile)
-            if not numpy.isfinite(on_axis):
-                raise ValueError("Thickness at the optical axis (0, 0) is invalid.")
-            if on_axis < 0.0:
-                raise ValueError("Thickness at the optical axis must be non-negative.")
-
-            self.__thickness_map = {
-                "profile": profile,
-                "x_axis": x_axis,
-                "y_axis": y_axis,
-            }
-            self.__on_axis_thickness = float(on_axis)
-
-        return self.__thickness_map
+    def get_exit_surface(self):
+        """Return the exit ``NumericalMesh`` or ``None`` for a plane."""
+        return self._exit_surface
 
     def get_thickness(self):
-        """Return the projected thickness at the optical axis in metres."""
-        self.get_thickness_map()
-        return self.__on_axis_thickness
+        """Return the effective interface reference-plane separation."""
+        self._prepare_surface_data()
+        return self.__effective_thickness
 
     def interthickness(self):
-        """Return the separation of the two interface reference planes."""
+        """Return the effective interface reference-plane separation."""
         return self.get_thickness()
 
-    def get_surface_order(self):
-        """Return ``plane_first`` or ``mesh_first``."""
-        return self._surface_order
+    def get_surface_separation(self):
+        """Return the validated local-thickness map over common support."""
+        self._prepare_surface_data()
+        return self.__surface_data["separation"]
 
     def get_refractor_interfaces(self):
-        """Build and return the entrance and exit mesh interfaces."""
-        from syned.beamline.shape import BoundaryShape, Rectangle
+        """Build and return the entrance and exit numerical interfaces."""
+        self._prepare_surface_data()
+        entrance = self.__surface_data["entrance"]
+        exit_surface = self.__surface_data["exit"]
+        boundary_shape = self._effective_boundary_shape()
 
-        thickness = self.get_thickness_map()
-        profile = thickness["profile"]
-        x_axis = thickness["x_axis"]
-        y_axis = thickness["y_axis"]
-        residual = profile - self.get_thickness()
-        zeros = numpy.zeros_like(profile)
-        boundary_shape = self.get_boundary_shape()
-        if boundary_shape is None or type(boundary_shape) is BoundaryShape:
-            boundary_shape = Rectangle(
-                x_left=min(x_axis[0], x_axis[-1]),
-                x_right=max(x_axis[0], x_axis[-1]),
-                y_bottom=min(y_axis[0], y_axis[-1]),
-                y_top=max(y_axis[0], y_axis[-1]),
-            )
-
-        if self._surface_order == "plane_first":
-            surface_1 = zeros
-            surface_2 = -residual
-        else:
-            surface_1 = residual
-            surface_2 = zeros
-
-        interface_1 = S4NumericalMeshInterface(
+        interface_1 = self._build_interface(
             name=f"{self.get_name()} entrance interface",
+            surface=entrance,
             boundary_shape=boundary_shape,
-            xx=x_axis,
-            yy=y_axis,
-            zz=surface_1,
-            **self._interface_material_kwargs(entering=True),
+            entering=True,
         )
-        interface_2 = S4NumericalMeshInterface(
+        interface_2 = self._build_interface(
             name=f"{self.get_name()} exit interface",
+            surface=exit_surface,
             boundary_shape=boundary_shape,
-            xx=x_axis,
-            yy=y_axis,
-            zz=surface_2,
-            **self._interface_material_kwargs(entering=False),
+            entering=False,
         )
         return interface_1, interface_2
 
     def get_info(self):
         """Return a human-readable description of the refractor."""
+        entrance_kind = "Plane" if self._entrance_surface is None else "NumericalMesh"
+        exit_kind = "Plane" if self._exit_surface is None else "NumericalMesh"
         return (
             "\n\nMESH REFRACTOR\n"
             f"  Material: {self._material}\n"
             f"  Density: {self._density:g} g/cm3\n"
             f"  ri_calculation_mode: {self._ri_calculation_mode}\n"
-            f"  Surface order: {self._surface_order}\n"
-            f"  On-axis thickness: {self.get_thickness():g} m\n"
+            f"  Entrance surface: {entrance_kind}\n"
+            f"  Exit surface: {exit_kind}\n"
+            f"  Input thickness: {self._thickness:g} m\n"
+            f"  Effective interthickness: {self.get_thickness():g} m\n"
             f"  shift_thickness_to_zero: {self._shift_thickness_to_zero}\n"
         )
 
     def to_python_code_boundary_shape(self):
         """Create Python code defining the shared boundary shape."""
-        from syned.beamline.shape import Circle, Ellipse, Rectangle
+        from syned.beamline.shape import Circle, Ellipse
 
         txt = ""
         boundary = self.get_boundary_shape()
-        if boundary is None:
+        if boundary is None or type(boundary) is BoundaryShape:
             return "\nboundary_shape = None"
         if isinstance(boundary, Rectangle):
             txt += "\nfrom syned.beamline.shape import Rectangle"
@@ -283,15 +216,18 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         return txt
 
     def to_python_code(self, **kwargs):
-        """Create Python code defining the optical element."""
+        """Create file-oriented Python code defining the optical element."""
         txt = self.to_python_code_boundary_shape()
+        txt += "\nfrom syned.beamline.shape import NumericalMesh"
+        txt += _surface_to_python_code(
+            "entrance_surface", self.__inputs["entrance_surface"]
+        )
+        txt += _surface_to_python_code("exit_surface", self.__inputs["exit_surface"])
         txt += "\nfrom barc4shadow.s4_mesh_refractor import S4MeshRefractor"
         txt += "\noptical_element = S4MeshRefractor("
         txt += "name=%r, boundary_shape=boundary_shape," % self.__inputs["name"]
-        txt += (
-            "\n    xx=None, yy=None, zz=None, surface_data_file=%r,"
-            % self.__inputs["surface_data_file"]
-        )
+        txt += "\n    entrance_surface=entrance_surface, exit_surface=exit_surface,"
+        txt += " thickness=%g," % self.__inputs["thickness"]
         txt += "\n    material=%r, density=%g," % (
             self.__inputs["material"],
             self.__inputs["density"],
@@ -305,11 +241,105 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
             "attenuation_coefficient"
         ]
         txt += "\n    dabax=%s," % self.__inputs["dabax"]
-        txt += " surface_order=%r," % self.__inputs["surface_order"]
-        txt += "\n    shift_thickness_to_zero=%r)" % self.__inputs[
+        txt += " shift_thickness_to_zero=%r)" % self.__inputs[
             "shift_thickness_to_zero"
         ]
         return txt
+
+    def _prepare_surface_data(self):
+        if self.__surface_data is not None:
+            return
+
+        entrance = _read_surface(self._entrance_surface, "entrance_surface")
+        exit_surface = _read_surface(self._exit_surface, "exit_surface")
+
+        if entrance is None and exit_surface is None:
+            x_axis = numpy.linspace(-1.0, 1.0, 5)
+            y_axis = numpy.linspace(-1.0, 1.0, 5)
+            entrance = _zero_surface(x_axis, y_axis)
+            exit_surface = _zero_surface(x_axis, y_axis)
+        elif entrance is None:
+            entrance = _zero_surface(exit_surface["x_axis"], exit_surface["y_axis"])
+        elif exit_surface is None:
+            exit_surface = _zero_surface(entrance["x_axis"], entrance["y_axis"])
+
+        common_x, common_y = _common_validation_axes(entrance, exit_surface)
+        X, Y = numpy.meshgrid(common_x, common_y)
+        entrance_common = _interp2d_regular(
+            entrance["x_axis"],
+            entrance["y_axis"],
+            entrance["profile"],
+            X.ravel(),
+            Y.ravel(),
+        ).reshape(Y.shape)
+        exit_common = _interp2d_regular(
+            exit_surface["x_axis"],
+            exit_surface["y_axis"],
+            exit_surface["profile"],
+            X.ravel(),
+            Y.ravel(),
+        ).reshape(Y.shape)
+        separation = self._thickness + entrance_common - exit_common
+        if numpy.any(~numpy.isfinite(separation)):
+            raise ValueError("Surface separation contains invalid values.")
+
+        minimum = float(numpy.min(separation))
+        if self._shift_thickness_to_zero:
+            effective_thickness = self._thickness - minimum
+            if effective_thickness < 0.0:
+                raise ValueError(
+                    "Shifting the minimum separation to zero would produce a "
+                    "negative interthickness. Rebase the surface mesh pistons."
+                )
+            separation = separation - minimum
+        else:
+            if minimum < 0.0:
+                raise ValueError(
+                    "Entrance and exit surfaces cross. Increase thickness or "
+                    "use shift_thickness_to_zero=True."
+                )
+            effective_thickness = self._thickness
+
+        self.__effective_thickness = float(effective_thickness)
+        self.__surface_data = {
+            "entrance": entrance,
+            "exit": exit_surface,
+            "separation": {
+                "profile": separation,
+                "x_axis": common_x,
+                "y_axis": common_y,
+            },
+        }
+
+    def _effective_boundary_shape(self):
+        boundary = self.get_boundary_shape()
+        if boundary is not None and type(boundary) is not BoundaryShape:
+            return boundary
+
+        separation = self.__surface_data["separation"]
+        x_axis = separation["x_axis"]
+        y_axis = separation["y_axis"]
+        if self._entrance_surface is None and self._exit_surface is None:
+            return None
+        return Rectangle(
+            x_left=float(min(x_axis[0], x_axis[-1])),
+            x_right=float(max(x_axis[0], x_axis[-1])),
+            y_bottom=float(min(y_axis[0], y_axis[-1])),
+            y_top=float(max(y_axis[0], y_axis[-1])),
+        )
+
+    def _build_interface(self, *, name, surface, boundary_shape, entering):
+        interface = S4NumericalMeshInterface(
+            name=name,
+            boundary_shape=boundary_shape,
+            xx=surface["x_axis"],
+            yy=surface["y_axis"],
+            zz=surface["profile"],
+            **self._interface_material_kwargs(entering=entering),
+        )
+        if boundary_shape is None:
+            interface._boundary_shape = None
+        return interface
 
     def _interface_material_kwargs(self, *, entering):
         common = {
@@ -449,20 +479,93 @@ class S4MeshRefractorElement(S4BeamlineElement):
         return txt
 
 
-def _interpolate_on_axis(x_axis, y_axis, profile):
-    """Bilinearly interpolate a regular profile at ``(0, 0)``."""
-    from scipy.interpolate import RegularGridInterpolator
+def _read_surface(surface, label):
+    if surface is None:
+        return None
+    if surface.has_surface_data():
+        x_axis, y_axis, profile = _mesh_arrays_to_thickness(
+            surface._xx, surface._yy, surface._zz
+        )
+    elif surface.has_surface_data_file() and surface._surface_data_file:
+        x_axis, y_axis, profile = _read_thickness_mesh_file(
+            surface._surface_data_file
+        )
+    else:
+        raise ValueError(
+            f"{label} must contain xx/yy/zz arrays or a surface_data_file."
+        )
 
-    if x_axis[0] > x_axis[-1]:
-        x_axis = x_axis[::-1]
-        profile = profile[:, ::-1]
-    if y_axis[0] > y_axis[-1]:
-        y_axis = y_axis[::-1]
-        profile = profile[::-1, :]
-    interpolator = RegularGridInterpolator(
-        (y_axis, x_axis), profile, bounds_error=True
+    profile = numpy.asarray(profile, dtype=float)
+    x_axis = numpy.asarray(x_axis, dtype=float)
+    y_axis = numpy.asarray(y_axis, dtype=float)
+    if profile.shape != (y_axis.size, x_axis.size):
+        raise ValueError(f"{label} profile shape does not match its axes.")
+    if x_axis.size < 4 or y_axis.size < 4:
+        raise ValueError(f"{label} axes must contain at least four points.")
+    if numpy.any(~numpy.isfinite(profile)):
+        raise ValueError(f"{label} must contain only finite surface heights.")
+    if numpy.any(~numpy.isfinite(x_axis)) or numpy.any(~numpy.isfinite(y_axis)):
+        raise ValueError(f"{label} axes must contain only finite values.")
+    if not (
+        numpy.all(numpy.diff(x_axis) > 0.0)
+        or numpy.all(numpy.diff(x_axis) < 0.0)
+    ):
+        raise ValueError(f"{label} x axis must be strictly monotonic.")
+    if not (
+        numpy.all(numpy.diff(y_axis) > 0.0)
+        or numpy.all(numpy.diff(y_axis) < 0.0)
+    ):
+        raise ValueError(f"{label} y axis must be strictly monotonic.")
+    return {"profile": profile, "x_axis": x_axis, "y_axis": y_axis}
+
+
+def _zero_surface(x_axis, y_axis):
+    return {
+        "profile": numpy.zeros((y_axis.size, x_axis.size)),
+        "x_axis": numpy.asarray(x_axis, dtype=float),
+        "y_axis": numpy.asarray(y_axis, dtype=float),
+    }
+
+
+def _common_validation_axes(entrance, exit_surface):
+    x_low = max(numpy.min(entrance["x_axis"]), numpy.min(exit_surface["x_axis"]))
+    x_high = min(numpy.max(entrance["x_axis"]), numpy.max(exit_surface["x_axis"]))
+    y_low = max(numpy.min(entrance["y_axis"]), numpy.min(exit_surface["y_axis"]))
+    y_high = min(numpy.max(entrance["y_axis"]), numpy.max(exit_surface["y_axis"]))
+    if x_low >= x_high or y_low >= y_high:
+        raise ValueError("Entrance and exit surface meshes have no common 2D support.")
+
+    x_axis = _merged_axis(
+        entrance["x_axis"], exit_surface["x_axis"], x_low, x_high
     )
-    return float(interpolator((0.0, 0.0)))
+    y_axis = _merged_axis(
+        entrance["y_axis"], exit_surface["y_axis"], y_low, y_high
+    )
+    return x_axis, y_axis
+
+
+def _merged_axis(axis_1, axis_2, lower, upper):
+    values = numpy.concatenate(
+        (
+            numpy.asarray(axis_1)[
+                (numpy.asarray(axis_1) >= lower) & (numpy.asarray(axis_1) <= upper)
+            ],
+            numpy.asarray(axis_2)[
+                (numpy.asarray(axis_2) >= lower) & (numpy.asarray(axis_2) <= upper)
+            ],
+            numpy.array([lower, upper]),
+        )
+    )
+    return numpy.unique(values)
+
+
+def _surface_to_python_code(variable_name, surface):
+    if surface is None:
+        return f"\n{variable_name} = None"
+    return (
+        f"\n{variable_name} = NumericalMesh(xx=None, yy=None, zz=None, "
+        f"surface_data_file={surface._surface_data_file!r})"
+    )
 
 
 __all__ = ["S4MeshRefractor", "S4MeshRefractorElement"]
