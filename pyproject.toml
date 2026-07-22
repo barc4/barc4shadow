@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "barc4shadow"
-version = "2026.07.16"
+version = "2026.07.22"
 description = "Auxiliary functions for SHADOW4 beamlines"
 readme = "README.md"
 license = { file = "LICENSE" }
