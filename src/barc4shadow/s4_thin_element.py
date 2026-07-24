@@ -46,11 +46,18 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
         dabax=None,
         apply_to_lost=True,
         shift_thickness_to_zero=False,
+        thickness_scaling=1.0,
+        coordinate_scaling=1.0,
+        invert_surface=False,
     ):
         Absorber.__init__(self, name=name, boundary_shape=boundary_shape)
 
         if thickness_mesh is not None and not isinstance(thickness_mesh, NumericalMesh):
             raise TypeError("thickness_mesh must be a syned NumericalMesh or None.")
+        if not numpy.isfinite(thickness_scaling):
+            raise ValueError("thickness_scaling must be finite.")
+        if not numpy.isfinite(coordinate_scaling) or coordinate_scaling <= 0.0:
+            raise ValueError("coordinate_scaling must be finite and strictly positive.")
 
         self._thickness_mesh = thickness_mesh
         self._material = material
@@ -62,6 +69,9 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
         self._dabax = dabax
         self._apply_to_lost = apply_to_lost
         self._shift_thickness_to_zero = shift_thickness_to_zero
+        self._thickness_scaling = float(thickness_scaling)
+        self._coordinate_scaling = float(coordinate_scaling)
+        self._invert_surface = bool(invert_surface)
 
         self.__inputs = {
             "name": name,
@@ -76,6 +86,9 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
             "dabax": self._get_dabax_txt(),
             "apply_to_lost": apply_to_lost,
             "shift_thickness_to_zero": shift_thickness_to_zero,
+            "thickness_scaling": thickness_scaling,
+            "coordinate_scaling": coordinate_scaling,
+            "invert_surface": invert_surface,
         }
 
     def get_info(self):
@@ -88,6 +101,9 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
         txt += "  ri_calculation_mode: %d\n" % self._ri_calculation_mode
         txt += "  apply_to_lost: %s\n" % self._apply_to_lost
         txt += "  shift_thickness_to_zero: %s\n" % self._shift_thickness_to_zero
+        txt += "  Thickness scaling: %g\n" % self._thickness_scaling
+        txt += "  Coordinate scaling: %g\n" % self._coordinate_scaling
+        txt += "  Invert surface: %s\n" % self._invert_surface
 
         thickness_mesh = self._thickness_mesh
         if thickness_mesh is not None and thickness_mesh.has_surface_data_file():
@@ -105,9 +121,13 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
             txt += "    Limits: " + repr(boundary.get_boundaries()) + "\n"
         return txt
 
-    def get_thickness_map(self):
+    def get_thickness_map(self, validate=True):
         """
         Return the internal thickness dictionary used by the numerical kernel.
+
+        Set ``validate=False`` to inspect the transformed map without rejecting
+        negative values. This is intended for previews; tracing always uses the
+        validated default.
         """
         thickness_mesh = self._thickness_mesh
         if thickness_mesh is None:
@@ -128,11 +148,17 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
                 "thickness_mesh must contain xx/yy/zz arrays or a surface_data_file."
             )
 
+        x_axis = numpy.asarray(x_axis, dtype=float) * self._coordinate_scaling
+        y_axis = numpy.asarray(y_axis, dtype=float) * self._coordinate_scaling
+        profile = numpy.asarray(profile, dtype=float) * self._thickness_scaling
+        if self._invert_surface:
+            profile = -profile
+
         if self._shift_thickness_to_zero:
             finite = numpy.isfinite(profile)
             if numpy.any(finite):
                 profile = profile - numpy.nanmin(profile)
-        elif numpy.any(profile[numpy.isfinite(profile)] < 0.0):
+        elif validate and numpy.any(profile[numpy.isfinite(profile)] < 0.0):
             raise ValueError(
                 "Thickness profile contains negative values. Use "
                 "shift_thickness_to_zero=True to subtract the finite minimum."
@@ -226,6 +252,9 @@ class S4ThinTransmission(Absorber, S4OpticalElementDecorator):
         txt += "\n    dabax=%s," % self.__inputs["dabax"]
         txt += "\n    apply_to_lost=%s," % repr(self.__inputs["apply_to_lost"])
         txt += "\n    shift_thickness_to_zero=%s," % repr(self.__inputs["shift_thickness_to_zero"])
+        txt += "\n    thickness_scaling=%g," % self.__inputs["thickness_scaling"]
+        txt += "\n    coordinate_scaling=%g," % self.__inputs["coordinate_scaling"]
+        txt += "\n    invert_surface=%s," % repr(self.__inputs["invert_surface"])
         txt += "\n    )"
         return txt
 

@@ -83,6 +83,12 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         attenuation_coefficient=0.0,
         dabax=None,
         shift_thickness_to_zero=False,
+        entrance_thickness_scaling=1.0,
+        entrance_coordinate_scaling=1.0,
+        entrance_invert_surface=False,
+        exit_thickness_scaling=1.0,
+        exit_coordinate_scaling=1.0,
+        exit_invert_surface=False,
     ):
         Absorber.__init__(self, name=name, boundary_shape=boundary_shape)
 
@@ -96,6 +102,18 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
             raise ValueError("thickness must be non-negative.")
         if ri_calculation_mode not in (0, 1, 2, 3):
             raise ValueError("ri_calculation_mode must be 0, 1, 2 or 3.")
+        for label, value in (
+            ("entrance_thickness_scaling", entrance_thickness_scaling),
+            ("exit_thickness_scaling", exit_thickness_scaling),
+        ):
+            if not numpy.isfinite(value):
+                raise ValueError(f"{label} must be finite.")
+        for label, value in (
+            ("entrance_coordinate_scaling", entrance_coordinate_scaling),
+            ("exit_coordinate_scaling", exit_coordinate_scaling),
+        ):
+            if not numpy.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{label} must be finite and strictly positive.")
 
         self._entrance_surface = entrance_surface
         self._exit_surface = exit_surface
@@ -108,6 +126,12 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         self._attenuation_coefficient = attenuation_coefficient
         self._dabax = dabax
         self._shift_thickness_to_zero = shift_thickness_to_zero
+        self._entrance_thickness_scaling = float(entrance_thickness_scaling)
+        self._entrance_coordinate_scaling = float(entrance_coordinate_scaling)
+        self._entrance_invert_surface = bool(entrance_invert_surface)
+        self._exit_thickness_scaling = float(exit_thickness_scaling)
+        self._exit_coordinate_scaling = float(exit_coordinate_scaling)
+        self._exit_invert_surface = bool(exit_invert_surface)
 
         self.__surface_data = None
         self.__effective_thickness = None
@@ -124,6 +148,12 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
             "attenuation_coefficient": attenuation_coefficient,
             "dabax": self._get_dabax_txt(),
             "shift_thickness_to_zero": shift_thickness_to_zero,
+            "entrance_thickness_scaling": entrance_thickness_scaling,
+            "entrance_coordinate_scaling": entrance_coordinate_scaling,
+            "entrance_invert_surface": entrance_invert_surface,
+            "exit_thickness_scaling": exit_thickness_scaling,
+            "exit_coordinate_scaling": exit_coordinate_scaling,
+            "exit_invert_surface": exit_invert_surface,
         }
 
     def get_entrance_surface(self):
@@ -147,6 +177,26 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         """Return the validated local-thickness map over common support."""
         self._prepare_surface_data()
         return self.__surface_data["separation"]
+
+    def get_entrance_surface_data(self):
+        """Return the transformed entrance surface data, or ``None``."""
+        return _read_surface(
+            self._entrance_surface,
+            "entrance_surface",
+            thickness_scaling=self._entrance_thickness_scaling,
+            coordinate_scaling=self._entrance_coordinate_scaling,
+            invert_surface=self._entrance_invert_surface,
+        )
+
+    def get_exit_surface_data(self):
+        """Return the transformed exit surface data, or ``None``."""
+        return _read_surface(
+            self._exit_surface,
+            "exit_surface",
+            thickness_scaling=self._exit_thickness_scaling,
+            coordinate_scaling=self._exit_coordinate_scaling,
+            invert_surface=self._exit_invert_surface,
+        )
 
     def get_refractor_interfaces(self):
         """Build and return the entrance and exit numerical interfaces."""
@@ -183,6 +233,12 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
             f"  Input thickness: {self._thickness:g} m\n"
             f"  Effective interthickness: {self.get_thickness():g} m\n"
             f"  shift_thickness_to_zero: {self._shift_thickness_to_zero}\n"
+            f"  Entrance thickness scaling: {self._entrance_thickness_scaling:g}\n"
+            f"  Entrance coordinate scaling: {self._entrance_coordinate_scaling:g}\n"
+            f"  Entrance invert surface: {self._entrance_invert_surface}\n"
+            f"  Exit thickness scaling: {self._exit_thickness_scaling:g}\n"
+            f"  Exit coordinate scaling: {self._exit_coordinate_scaling:g}\n"
+            f"  Exit invert surface: {self._exit_invert_surface}\n"
         )
 
     def to_python_code_boundary_shape(self):
@@ -241,8 +297,26 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
             "attenuation_coefficient"
         ]
         txt += "\n    dabax=%s," % self.__inputs["dabax"]
-        txt += " shift_thickness_to_zero=%r)" % self.__inputs[
+        txt += " shift_thickness_to_zero=%r," % self.__inputs[
             "shift_thickness_to_zero"
+        ]
+        txt += "\n    entrance_thickness_scaling=%g," % self.__inputs[
+            "entrance_thickness_scaling"
+        ]
+        txt += " entrance_coordinate_scaling=%g," % self.__inputs[
+            "entrance_coordinate_scaling"
+        ]
+        txt += " entrance_invert_surface=%r," % self.__inputs[
+            "entrance_invert_surface"
+        ]
+        txt += "\n    exit_thickness_scaling=%g," % self.__inputs[
+            "exit_thickness_scaling"
+        ]
+        txt += " exit_coordinate_scaling=%g," % self.__inputs[
+            "exit_coordinate_scaling"
+        ]
+        txt += " exit_invert_surface=%r)" % self.__inputs[
+            "exit_invert_surface"
         ]
         return txt
 
@@ -250,8 +324,20 @@ class S4MeshRefractor(Absorber, S4OpticalElementDecorator):
         if self.__surface_data is not None:
             return
 
-        entrance = _read_surface(self._entrance_surface, "entrance_surface")
-        exit_surface = _read_surface(self._exit_surface, "exit_surface")
+        entrance = _read_surface(
+            self._entrance_surface,
+            "entrance_surface",
+            thickness_scaling=self._entrance_thickness_scaling,
+            coordinate_scaling=self._entrance_coordinate_scaling,
+            invert_surface=self._entrance_invert_surface,
+        )
+        exit_surface = _read_surface(
+            self._exit_surface,
+            "exit_surface",
+            thickness_scaling=self._exit_thickness_scaling,
+            coordinate_scaling=self._exit_coordinate_scaling,
+            invert_surface=self._exit_invert_surface,
+        )
 
         if entrance is None and exit_surface is None:
             x_axis = numpy.linspace(-1.0, 1.0, 5)
@@ -479,7 +565,13 @@ class S4MeshRefractorElement(S4BeamlineElement):
         return txt
 
 
-def _read_surface(surface, label):
+def _read_surface(
+    surface,
+    label,
+    thickness_scaling=1.0,
+    coordinate_scaling=1.0,
+    invert_surface=False,
+):
     if surface is None:
         return None
     if surface.has_surface_data():
@@ -495,9 +587,11 @@ def _read_surface(surface, label):
             f"{label} must contain xx/yy/zz arrays or a surface_data_file."
         )
 
-    profile = numpy.asarray(profile, dtype=float)
-    x_axis = numpy.asarray(x_axis, dtype=float)
-    y_axis = numpy.asarray(y_axis, dtype=float)
+    profile = numpy.asarray(profile, dtype=float) * float(thickness_scaling)
+    if invert_surface:
+        profile = -profile
+    x_axis = numpy.asarray(x_axis, dtype=float) * float(coordinate_scaling)
+    y_axis = numpy.asarray(y_axis, dtype=float) * float(coordinate_scaling)
     if profile.shape != (y_axis.size, x_axis.size):
         raise ValueError(f"{label} profile shape does not match its axes.")
     if x_axis.size < 4 or y_axis.size < 4:
